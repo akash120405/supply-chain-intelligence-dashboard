@@ -1,9 +1,1 @@
-{
-  "name": "northstar-supply-chain-assistant",
-  "private": true,
-  "version": "1.0.0",
-  "type": "module",
-  "scripts": {
-    "start": "node server.mjs"
-  }
-}
+{"name":"mineguard-compliance","version":"1.0.0","type":"module","private":true,"dependencies":{"pg":"^8.16.3"},"scripts":{"test":"node --test lib/*.test.mjs"}}

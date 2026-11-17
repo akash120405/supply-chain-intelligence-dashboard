@@ -1,0 +1,12 @@
+{
+  "status": "illustrative; requires site-specific review",
+  "jurisdiction": "India",
+  "source": "https://www.dgms.gov.in/writereaddata/UploadFile/CoalMinesRegulation2017.pdf",
+  "rules": [
+    { "id": "CMR-153-O2", "title": "Oxygen in workplaces and travelways", "reference": "Coal Mines Regulations 2017, regulation 153(2)(b)", "metric": "oxygen_percent", "operator": ">=", "threshold": 19, "unit": "%", "scope": "places where persons work or pass" },
+    { "id": "CMR-153-CO2", "title": "Carbon dioxide in workplaces and travelways", "reference": "Coal Mines Regulations 2017, regulation 153(2)(b)", "metric": "carbon_dioxide_percent", "operator": "<=", "threshold": 0.5, "unit": "%", "scope": "places where persons work or pass" },
+    { "id": "CMR-153-RETURN-GAS", "title": "Inflammable gas in return air", "reference": "Coal Mines Regulations 2017, regulation 153(2)(c)", "metric": "inflammable_gas_percent", "operator": "<=", "threshold": 0.75, "unit": "%", "scope": "general body of return air of a ventilating district" },
+    { "id": "CMR-153-PLACE-GAS", "title": "Inflammable gas at any place", "reference": "Coal Mines Regulations 2017, regulation 153(2)(c)", "metric": "inflammable_gas_percent", "operator": "<=", "threshold": 1.25, "unit": "%", "scope": "any place in the mine" }
+  ],
+  "limitations": "Rules are demonstration examples, not a complete compliance determination. The source includes conditions and possible approved variations; applicable requirements must be reviewed for the mine."
+}
