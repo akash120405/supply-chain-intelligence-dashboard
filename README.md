@@ -1,55 +1,22 @@
-# Northstar Supply Chain Intelligence
+# MineGuard compliance monitor
 
-A chat-driven supply-chain analytics dashboard inspired by the dark, scroll-led visual language of [StringTune](https://string-tune.fiddle.digital/). The logistics route and warehouse network replace the reference site's sword artwork.
+An early demonstration of coal-mine evidence monitoring with four example ventilation checks. Rules reference the Indian Coal Mines Regulations, 2017, regulation 153. The application is a decision-support prototype: rules are incomplete, site-specific exceptions are not represented, and results require a qualified human reviewer.
 
-## Start the app
+## What works
 
-Requirements: Node.js 20 or later. There are no third-party package dependencies.
+- Sign-in with server-side password verification, signed session cookies, and admin, inspector, reviewer, and viewer roles.
+- Record a measurement with its source, metric, scope, units, and observation time. Matching rules are evaluated and findings are stored in Postgres.
+- Review findings with a reason; decisions and evidence events are written to an audit table.
+- Ask Groq about stored rules and recent findings. The app checks cited IDs and a limited set of status conflicts; this is not a guarantee that all claims are correct.
+- Chat commands: `/record CMR-153-O2 18.5 | Example shift inspection` and `/open review`.
+- Administrators can create accounts. Each user can change their own password.
 
-1. Copy `.env.example` to `.env` in this folder.
-2. Add your own **replacement** Groq and/or Gemini API key to `.env`. Keep `.env` private and never commit it.
-3. From this folder, run `npm start`.
-4. Open `http://127.0.0.1:4173`.
-5. Select **Explore the demo** on the login page. No username or password is required for this prototype.
+## What is not integrated
 
-The sign-in form is presentation-only; it is not account authentication. The local server binds to `127.0.0.1` and does not create user accounts.
+No external inspection or sensor API, scheduled job, alert delivery, document ingestion, or full regulatory corpus is connected. The three named functions are application workflows rather than independent autonomous services. Rule retrieval uses the small stored rule set, not semantic search over uploaded documents. The data entry form and chat command are the current inputs. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
 
-## Chat automation
+## Deployment configuration
 
-The assistant can navigate dashboard views, change supported filters, summarize visible metrics, and download CSV reports. With a provider configured and the **Share dashboard summary with AI** control enabled, it can also answer open-ended questions and choose among those local dashboard actions using Groq or Gemini function calling.
+Vercel needs `DATABASE_URL`, `SESSION_SECRET`, and `GROQ_API_KEY` as server-side environment variables. Use PostgreSQL and initialize the schema in `schema.sql`; seed reviewed rules before use. Never commit actual secrets. `npm test` exercises the rule evaluator.
 
-The AI sharing control is off by default. When enabled, the chat prompt, recent chat context, dashboard aggregates, and a compact top-products/top-suppliers summary are sent to the selected provider. CSV source rows stay in the browser; they are not uploaded to the AI provider. The app does not connect to Power BI, ERP, procurement, or other external systems, and it cannot perform external business transactions.
-
-Without an API key or AI sharing consent, local chat commands can still open views, apply simple filters, summarize key metrics, and export reports. Provider readiness is shown in the chat panel.
-
-## Load your data
-
-Use the chat panel's **Load CSV** button. Files are processed locally in the browser and must be under 5 MB. The importer recognizes common product, category, supplier, revenue, inventory, units, supplier-risk, lead-time, date, delivery, COGS, DSI, and stockout column names. Select whether monetary values are in USD or USD millions before loading. Upload a date column to enable date-range trends.
-
-The supplied dashboard values are illustrative sample data. CSV fields are inferred from column names; review the detected columns and units before relying on the displayed calculations. Missing inputs are shown as unavailable where supported.
-
-## Vercel deployment
-
-Deploy the project folder to Vercel with `index.html`, `api/`, and `lib/` at the project root. Do not upload `.env`. In the Vercel project's **Settings → Environment Variables**, add a replacement provider key as an encrypted variable for Production (`GROQ_API_KEY` or `GEMINI_API_KEY`), then redeploy. The dashboard checks `/api/status` and shows whether a live provider is available. `/api/chat` keeps the provider key on the server.
-
-## Dashboard views
-
-- **Executive summary:** revenue, inventory, turnover, delivery, supplier exposure, and trend
-- **Revenue & demand:** category contribution and ABC product classification
-- **Inventory health:** inventory allocation, days on hand, stockout and overstock signals
-- **Supplier risk:** supplier exposure, risk-versus-revenue plot, and searchable table
-
-## Provider setup
-
-`.env.example` lists supported settings:
-
-```env
-AI_DEFAULT_PROVIDER=groq
-GROQ_API_KEY=
-GROQ_MODEL=openai/gpt-oss-20b
-GEMINI_API_KEY=
-GEMINI_MODEL=gemini-3.8-flash
-PORT=4173
-```
-
-Keys stay server-side and are never returned by `/api/status`. If an API key was posted in chat or otherwise exposed, revoke it with its provider and configure a replacement in `.env`.
+The example source is [DGMS Coal Mines Regulations, 2017](https://www.dgms.gov.in/writereaddata/UploadFile/CoalMinesRegulation2017.pdf). The rule set does not cover all provisions or approved variations and must not be treated as a certification.
