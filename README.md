@@ -6,17 +6,41 @@ An early demonstration of coal-mine evidence monitoring with four example ventil
 
 - Sign-in with server-side password verification, signed session cookies, and admin, inspector, reviewer, and viewer roles.
 - Record a measurement with its source, metric, scope, units, and observation time. Matching rules are evaluated and findings are stored in Postgres.
+- Receive up to 25 readings per request through the protected inspection intake API. The demo feed uses the same endpoint and labels its records `DEMO`.
+- Create an in-app escalation event as soon as an observation falls outside an example condition. Open escalations appear in their own view.
 - Review findings with a reason; decisions and evidence events are written to an audit table.
-- Ask Groq about stored rules and recent findings. The app checks cited IDs and a limited set of status conflicts; this is not a guarantee that all claims are correct.
+- Retrieve short, source-linked rule document passages for each question, then ask Groq to answer from those passages and stored findings. The app checks cited IDs and a limited set of status conflicts; this is not a guarantee that all claims are correct.
+- View database-backed telemetry counts for evidence, escalations, pending decisions, and AI answers withheld by the citation check.
 - Chat commands: `/record CMR-153-O2 18.5 | Example shift inspection` and `/open review`.
 - Administrators can create accounts. Each user can change their own password.
 
-## What is not integrated
+## Inspection intake API
 
-No external inspection or sensor API, scheduled job, alert delivery, document ingestion, or full regulatory corpus is connected. The three named functions are application workflows rather than independent autonomous services. Rule retrieval uses the small stored rule set, not semantic search over uploaded documents. The data entry form and chat command are the current inputs. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
+Set `INGEST_TOKEN` as a server-side secret. A source system can send an authenticated request to `POST /api/index?action=ingest` with `Authorization: Bearer <INGEST_TOKEN>` and JSON like:
+
+```json
+{
+  "sourceSystem": "shift-inspection-system",
+  "observations": [
+    {
+      "ruleId": "CMR-153-O2",
+      "value": 18.6,
+      "observedAt": "2026-11-17T12:00:00Z",
+      "source": "North workplace, shift A",
+      "externalId": "inspection-123"
+    }
+  ]
+}
+```
+
+The response contains accepted evidence and finding IDs. The batch is validated and saved in one transaction; an invalid reading rejects the whole batch. `externalId` is recorded for traceability but does not currently prevent duplicate submissions. Never put the token in browser code or GitHub.
+
+## Scope and limitations
+
+No real mine inspection system is connected because no source endpoint or credentials were supplied. The demo feed proves the intake path with synthetic readings. Escalations appear in the application and audit log; no email or SMS delivery is configured. Rule-document retrieval uses six curated paraphrases from the official PDF, not uploaded documents or the full regulatory corpus. The three named functions are application workflows rather than independent autonomous services. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
 
 ## Deployment configuration
 
-Vercel needs `DATABASE_URL`, `SESSION_SECRET`, and `GROQ_API_KEY` as server-side environment variables. Use PostgreSQL and initialize the schema in `schema.sql`; seed reviewed rules before use. Never commit actual secrets. `npm test` exercises the rule evaluator.
+Vercel needs `DATABASE_URL`, `SESSION_SECRET`, `GROQ_API_KEY`, and `INGEST_TOKEN` as server-side environment variables. Use PostgreSQL and initialize the schema in `schema.sql`; validate and seed site-specific rules before operational use. Never commit actual secrets. `node --test lib/*.test.mjs` exercises the rule evaluator, document retrieval, and citation checks.
 
 The example source is [DGMS Coal Mines Regulations, 2017](https://www.dgms.gov.in/writereaddata/UploadFile/CoalMinesRegulation2017.pdf). The rule set does not cover all provisions or approved variations and must not be treated as a certification.
