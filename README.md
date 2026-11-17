@@ -7,9 +7,11 @@ An early demonstration of coal-mine evidence monitoring with four example ventil
 - Sign-in with server-side password verification, signed session cookies, and admin, inspector, reviewer, and viewer roles.
 - Record a measurement with its source, metric, scope, units, and observation time. Matching rules are evaluated and findings are stored in Postgres.
 - Receive up to 25 readings per request through the protected inspection intake API. The demo feed uses the same endpoint and labels its records `DEMO`.
+- Import an inspection CSV with `ruleId,value,observedAt,source,externalId` columns. The import uses the same validated intake API and creates persistent findings.
 - Create an in-app escalation event as soon as an observation falls outside an example condition. Open escalations appear in their own view.
 - Review findings with a reason; decisions and evidence events are written to an audit table.
 - Retrieve short, source-linked rule document passages for each question, then ask Groq to answer from those passages and stored findings. The app checks cited IDs and a limited set of status conflicts; this is not a guarantee that all claims are correct.
+- Administrators can add source-linked rule passages in the Rules library. These are persisted and become retrievable by the assistant without a new deployment.
 - View database-backed telemetry counts for evidence, escalations, pending decisions, and AI answers withheld by the citation check.
 - Chat commands: `/record CMR-153-O2 18.5 | Example shift inspection` and `/open review`.
 - Administrators can create accounts. Each user can change their own password.
@@ -37,7 +39,7 @@ The response contains accepted evidence and finding IDs. The batch is validated 
 
 ## Scope and limitations
 
-No real mine inspection system is connected because no source endpoint or credentials were supplied. The demo feed proves the intake path with synthetic readings. Escalations appear in the application and audit log; no email or SMS delivery is configured. Rule-document retrieval uses six curated paraphrases from the official PDF, not uploaded documents or the full regulatory corpus. The three named functions are application workflows rather than independent autonomous services. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
+No real mine inspection system is connected because no source endpoint or credentials were supplied. Users can import CSV records or connect a source system to the intake API. Escalations appear in the application and audit log; no email or SMS delivery is configured. Rule-document retrieval starts with six curated paraphrases from the official PDF and includes administrator-added passages; it is not a complete regulatory corpus or PDF extraction pipeline. The three named functions are application workflows rather than independent autonomous services. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
 
 ## Deployment configuration
 
