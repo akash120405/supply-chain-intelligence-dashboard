@@ -158,8 +158,9 @@ export default async function handler(req,res) {
       const documents=retrieveDocuments(question,[...ruleDocuments,...uploaded.rows.map(row=>row.details)]);
       const simplify=/\b(simplify|simpler|simple|explain that|more detail|more details)\b/i.test(question) && previousAnswer;
       const priorRecordAnswer=/\[\[(?:DOC-[^\]]+|F-[0-9a-f-]{36})\]\]/i.test(previousAnswer);
+      const priorFindingId=(previousAnswer.match(/\[\[F-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\]\]/i)||[])[1] || null;
       const wantsFindings=(simplify&&priorRecordAnswer)||/\b(finding|findings|reading|readings|review|alert|alerts|pending|approved|rejected|evidence|exception|exceptions|escalation|escalations)\b/i.test(question);
-      const findings=wantsFindings ? await assistantFindings(findingId) : [];
+      const findings=wantsFindings ? await assistantFindings(findingId || (simplify ? priorFindingId : null)) : [];
       const grounded=documents.length>0||findings.length>0;
       const context=JSON.stringify({documents:documents.map(({id,ruleId,title,reference,text})=>({id,ruleId,title,reference,text})),findings:findings.map(f=>({...f,citation:`F-${f.id}`}))});
       const system=grounded
