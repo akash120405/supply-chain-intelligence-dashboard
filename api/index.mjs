@@ -43,6 +43,31 @@ function plainFindingReply(findings) {
   return findings.map((f, index) => `${index + 1}. Finding ${f.id}\nRule: ${f.title}\nReading: ${f.value}${f.unit} from ${f.source}\nStatus: ${f.state.replaceAll('_', ' ')}\nWhat it means: ${f.explanation}\nSource: ${f.reference}\n[[F-${f.id}]]`).join('\n\n');
 }
 
+async function ensureMinesTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS mines (
+    id uuid PRIMARY KEY, name text NOT NULL, location text, mine_type text,
+    manager text, details jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_by uuid, created_at timestamptz NOT NULL DEFAULT now()
+  )`);
+}
+
+function mineField(question, label) {
+  const match = question.match(new RegExp(`(?:${label})\\s*[:=-]\\s*([^,;\\n.]+)`, 'i'));
+  return match ? match[1].trim().slice(0, 200) : '';
+}
+
+function parseMineDetails(question) {
+  const name = mineField(question, 'mine\\s*name|name') ||
+    (question.match(/(?:add|create|register)\\s+(?:a\\s+)?(?:new\\s+)?(?:mine\\s+(?:called|named)\\s+|)([a-z0-9][a-z0-9 &()'\\-]{2,80}?)(?=\\s+(?:in|at|location|type|manager)\\b|[,.]|$)/i)||[])[1]?.trim() || '';
+  const location = mineField(question, 'location|site') || (question.match(/\\b(?:in|at)\\s+([^,;.]+?)(?=\\s+(?:type|manager|with|,|;|$))/i)||[])[1]?.trim() || '';
+  const mine_type = mineField(question, 'mine\\s*type|type') || (question.match(/\\b(underground|opencast|open[- ]?cast|surface)\\b/i)||[])[1] || '';
+  const manager = mineField(question, 'manager|mine\\s*manager|owner|contact') || '';
+  return {name:name.slice(0,150),location:location.slice(0,200),mine_type:mine_type.slice(0,80),manager:manager.slice(0,150)};
+}
+
+function isMineCreation(question) { return /\\b(?:add|create|register|save|onboard)\\b[\\s\\S]{0,90}\\bmine\\b/i.test(question); }
+function isMineLookup(question) { return /\\b(?:list|show|what|which|my|all)\\b[\\s\\S]{0,70}\\bmines?\\b/i.test(question); }
+
 async function recordBatch(user, observations, sourceSystem = 'manual') {
   if (!Array.isArray(observations) || observations.length < 1 || observations.length > 25) throw Object.assign(new Error('Send between 1 and 25 observations.'),{status:400});
   const rules=(await pool.query('SELECT * FROM rules WHERE active=true')).rows.map(r=>({...r,threshold:Number(r.threshold)}));
@@ -139,8 +164,31 @@ export default async function handler(req,res) {
       const id=randomUUID(),client=await pool.connect(); try{await client.query('BEGIN');await client.query('INSERT INTO users(id,email,password_hash,role) VALUES($1,$2,$3,$4)',[id,email,hash(password),role]);await audit(client,user,'user.created','user',id,{role});await client.query('COMMIT');}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();} return json(res,201,{ok:true});
     }
     if (action === 'chat' && req.method === 'POST') {
-      const question=String(b.message||'').trim().slice(0,2000); if(!question) throw Object.assign(new Error('Enter a question.'),{status:400}); if (!process.env.GROQ_API_KEY) return json(res,503,{error:'AI provider is not configured.'});
+      const question=String(b.message||'').trim().slice(0,2000); if(!question) throw Object.assign(new Error('Enter a question.'),{status:400});
       const previousAnswer=String(b.previousAnswer||'').trim().slice(0,6000);
+      if (isMineCreation(question)) {
+        permitted(user,['admin','inspector']);
+        const mine=parseMineDetails(question);
+        if (!mine.name) return json(res,200,{reply:'I can add the mine, but I need its name. For example: “Add a mine named Sunrise Mine in Dhanbad, underground, manager Ravi.”',references:[],note:'No record was saved because the mine name was missing.'});
+        await ensureMinesTable();
+        const id=randomUUID();
+        await pool.query('INSERT INTO mines(id,name,location,mine_type,manager,details,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,mine.name,mine.location||null,mine.mine_type||null,mine.manager||null,JSON.stringify({submitted_text:question}),user.id]);
+        await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'mine.created','mine',id,JSON.stringify(mine)]);
+        return json(res,201,{reply:`Added mine record: ${mine.name}${mine.location?` in ${mine.location}`:''}${mine.mine_type?` (${mine.mine_type})`:''}${mine.manager?`. Manager: ${mine.manager}.`:'.'} I saved it to MineGuard.`,references:[],note:'Agent action completed and recorded in the activity history.',action:{type:'mine.created',id}});
+      }
+      if (isMineLookup(question)) {
+        await ensureMinesTable();
+        const mines=(await pool.query('SELECT id,name,location,mine_type,manager,created_at FROM mines ORDER BY created_at DESC LIMIT 50')).rows;
+        const reply=mines.length?mines.map((m,i)=>`${i+1}. ${m.name}${m.location?` — ${m.location}`:''}${m.mine_type?` · ${m.mine_type}`:''}${m.manager?` · manager: ${m.manager}`:''}`).join('\n'):'No mine records have been added yet.';
+        return json(res,200,{reply,references:[],note:'Retrieved from stored MineGuard mine records.'});
+      }
+      const manualReview=/\b(manual\s+(?:assistance|review|attention)|human\s+(?:assistance|review)|needs?\s+(?:review|attention)|which.*(?:review|attention))\b/i.test(question);
+      if (manualReview) {
+        const pending=(await assistantFindings()).filter(f=>f.outcome==='requires_review' && f.state==='pending_review');
+        const reply=pending.length?`These findings need human review:\n\n${plainFindingReply(pending)}`:'There are no findings currently waiting for human review.';
+        return json(res,200,{reply,references:pending.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})),note:'Retrieved from the current pending-review queue.'});
+      }
+      if (!process.env.GROQ_API_KEY) return json(res,503,{error:'AI provider is not configured.'});
       const findingId=(question.match(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i)||[])[0] || null;
       const findingRequest=/\b(open|show|display|details?|explain|tell me about)\b/i.test(question) && /\b(finding|latest|last|first|second|third|number|\d+)\b/i.test(question);
       if(findingId || findingRequest) {
