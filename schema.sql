@@ -4,6 +4,17 @@ CREATE TABLE IF NOT EXISTS users (
   role text NOT NULL CHECK (role IN ('admin', 'inspector', 'reviewer', 'viewer')),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS mines (
+  id uuid PRIMARY KEY,
+  name text NOT NULL,
+  location text,
+  mine_type text,
+  manager text,
+  details jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS rules (
   id text PRIMARY KEY, title text NOT NULL, reference text NOT NULL, source_url text NOT NULL,
   metric text NOT NULL, scope text NOT NULL, operator text NOT NULL CHECK (operator IN ('>=','<=')),
@@ -33,3 +44,4 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 CREATE INDEX IF NOT EXISTS findings_state_idx ON findings(state, created_at DESC);
 CREATE INDEX IF NOT EXISTS audit_events_entity_idx ON audit_events(entity_type, entity_id, occurred_at DESC);
+
