@@ -19,6 +19,8 @@ The current interface now brings the richer MineGuard workflow into the deployab
 - Administrators can create accounts. Each user can change their own password.
 - The agent can create and update mine records, list stored mines, open a finding by ID or position, answer the human-review queue, create CAPA/violation actions, and record all agent mutations in the audit history.
 - The analytics view exports evaluated findings as CSV; the risk studio provides transparent factor-by-factor scoring and a human-review warning.
+- Ask MineGuard also supports ordinary general-knowledge questions (for example, “What is AI?” or “Who is the Prime Minister of India?”) through the configured server-side model, while clearly separating general answers from compliance-record answers.
+- The interface includes a persistent light/black theme switch and an expanded illustrative portfolio with 15 mines, 12 priority sections, and 12 CAPA actions.
 
 ## Inspection intake API
 
