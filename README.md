@@ -2,6 +2,8 @@
 
 An early demonstration of coal-mine evidence monitoring with four example ventilation checks. Rules reference the Indian Coal Mines Regulations, 2017, regulation 153. The application is a decision-support prototype: rules are incomplete, site-specific exceptions are not represented, and results require a qualified human reviewer.
 
+The current interface now brings the richer MineGuard workflow into the deployable app: a command centre, mine portfolio, compliance analytics, inspection intake, violations, CAPA actions, live telemetry, AI risk studio, OCR digitizer, source-linked rules, audit history, team access, and the MineGuard agent. These modules are adapted from the public MineGuard reference architecture while keeping this deployment's existing server-side session, Postgres, evaluator, retrieval, and citation-checking services.
+
 ## What works
 
 - Sign-in with server-side password verification, signed session cookies, and admin, inspector, reviewer, and viewer roles.
@@ -15,6 +17,8 @@ An early demonstration of coal-mine evidence monitoring with four example ventil
 - View database-backed telemetry counts for evidence, escalations, pending decisions, and AI answers withheld by the citation check.
 - Chat commands: `/record CMR-153-O2 18.5 | Example shift inspection` and `/open review`.
 - Administrators can create accounts. Each user can change their own password.
+- The agent can create and update mine records, list stored mines, open a finding by ID or position, answer the human-review queue, create CAPA/violation actions, and record all agent mutations in the audit history.
+- The analytics view exports evaluated findings as CSV; the risk studio provides transparent factor-by-factor scoring and a human-review warning.
 
 ## Inspection intake API
 
@@ -39,10 +43,11 @@ The response contains accepted evidence and finding IDs. The batch is validated 
 
 ## Scope and limitations
 
-No real mine inspection system is connected because no source endpoint or credentials were supplied. Users can import CSV records or connect a source system to the intake API. Escalations appear in the application and audit log; no email or SMS delivery is configured. Rule-document retrieval starts with six curated paraphrases from the official PDF and includes administrator-added passages; it is not a complete regulatory corpus or PDF extraction pipeline. The three named functions are application workflows rather than independent autonomous services. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
+No real mine inspection system is connected because no source endpoint or credentials were supplied. Users can import CSV records or connect a source system to the intake API. Escalations appear in the application and audit log; no email or SMS delivery is configured. Rule-document retrieval starts with six curated paraphrases from the official PDF and includes administrator-added passages; it is not a complete regulatory corpus or PDF extraction pipeline. The risk studio is a transparent decision-support score, not a certified prediction model. This prototype needs further security review, monitoring, rule validation, and production hardening before operational use.
 
 ## Deployment configuration
 
 Vercel needs `DATABASE_URL`, `SESSION_SECRET`, `GROQ_API_KEY`, and `INGEST_TOKEN` as server-side environment variables. Use PostgreSQL and initialize the schema in `schema.sql`; validate and seed site-specific rules before operational use. Never commit actual secrets. `node --test lib/*.test.mjs` exercises the rule evaluator, document retrieval, and citation checks.
 
 The example source is [DGMS Coal Mines Regulations, 2017](https://www.dgms.gov.in/writereaddata/UploadFile/CoalMinesRegulation2017.pdf). The rule set does not cover all provisions or approved variations and must not be treated as a certification.
+
