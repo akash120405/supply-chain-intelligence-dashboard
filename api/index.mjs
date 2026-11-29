@@ -51,6 +51,15 @@ async function ensureMinesTable() {
   )`);
 }
 
+async function ensureActionsTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS capa_actions (
+    id uuid PRIMARY KEY, mine_id uuid, kind text NOT NULL, title text NOT NULL,
+    description text NOT NULL, priority text NOT NULL DEFAULT 'Medium',
+    status text NOT NULL DEFAULT 'Open', owner text, due_date date,
+    created_by uuid, created_at timestamptz NOT NULL DEFAULT now()
+  )`);
+}
+
 function mineField(question, label) {
   const match = question.match(new RegExp(`(?:${label})\\s*[:=-]\\s*([^,;\\n.]+)`, 'i'));
   return match ? match[1].trim().slice(0, 200) : '';
@@ -67,6 +76,16 @@ function parseMineDetails(question) {
 
 function isMineCreation(question) { return /\b(?:add|create|register|save|onboard)\b[\s\S]{0,90}\bmine\b/i.test(question); }
 function isMineLookup(question) { return /\b(?:list|show|what|which|my|all)\b[\s\S]{0,70}\bmines?\b/i.test(question); }
+function isMineUpdate(question) { return /\b(?:update|edit|change|set)\b[\s\S]{0,90}\bmine\b/i.test(question); }
+function isActionCreation(question) { return /\b(?:log|create|add|open|assign|schedule|record)\b[\s\S]{0,120}\b(?:violation|hazard|capa|corrective action|action|incident)\b/i.test(question); }
+function parseAction(question) {
+  const title=(question.match(/(?:violation|hazard|capa|corrective action|incident)\s*(?:called|named|for|:)?\s*([^,;.\n]+)/i)||[])[1]?.trim() || question.replace(/^(?:please\s+)?(?:log|create|add|open|assign|schedule|record)\s+/i,'').trim();
+  const priority=(question.match(/\b(priority|severity)\s*[:=-]?\s*(critical|high|medium|low)\b/i)||[])[2] || (/\bcritical\b/i.test(question)?'Critical':/\bhigh\b/i.test(question)?'High':/\blow\b/i.test(question)?'Low':'Medium');
+  const owner=(question.match(/\b(?:owner|assign(?:ed)?\s+to)\s*[:=-]?\s*([^,;.\n]+)/i)||[])[1]?.trim() || '';
+  const due=(question.match(/\b(?:due|deadline)\s*[:=-]?\s*(\d{4}-\d{2}-\d{2})\b/i)||[])[1] || null;
+  const mine=(question.match(/\bmine\s+(?:called|named)?\s*([^,;.]+?)(?=\s+(?:at|in|for|priority|severity|owner|assign|due|deadline)\b|[,;.\n]|$)/i)||[])[1]?.trim() || '';
+  return {title:title.slice(0,180),description:question.slice(0,1000),priority,mine:mine.slice(0,150),owner:owner.slice(0,150),due};
+}
 
 async function enrichMineDetails(question, fallback) {
   if (!process.env.GROQ_API_KEY) return fallback;
@@ -137,13 +156,15 @@ export default async function handler(req,res) {
       const client=await pool.connect(); try { await client.query('BEGIN'); const r=await client.query('SELECT password_hash FROM users WHERE id=$1 FOR UPDATE',[user.id]); if(!r.rows[0] || !verify(old,r.rows[0].password_hash)) throw Object.assign(new Error('Current password is incorrect.'),{status:400}); await client.query('UPDATE users SET password_hash=$1 WHERE id=$2',[hash(next),user.id]); await audit(client,user,'password.changed','user',user.id); await client.query('COMMIT'); } catch(e){await client.query('ROLLBACK');throw e;} finally{client.release();} return json(res,200,{ok:true});
     }
     if (action === 'dashboard' && req.method === 'GET') {
-      const [rules,evidence,findings,auditLog,totals]=await Promise.all([
+      await ensureActionsTable();
+      const [rules,evidence,findings,auditLog,totals,actions]=await Promise.all([
         pool.query('SELECT * FROM rules WHERE active=true ORDER BY id'),
         pool.query('SELECT * FROM evidence ORDER BY created_at DESC LIMIT 100'),
         pool.query('SELECT f.*,e.metric,e.value,e.unit,e.scope,e.source,r.title,r.reference,r.source_url FROM findings f JOIN evidence e ON e.id=f.evidence_id JOIN rules r ON r.id=f.rule_id ORDER BY f.created_at DESC LIMIT 100'),
         pool.query('SELECT event_type,entity_type,entity_id,details,occurred_at FROM audit_events ORDER BY occurred_at DESC LIMIT 100'),
-        pool.query("SELECT (SELECT count(*)::int FROM evidence) evidence_count,(SELECT count(*)::int FROM findings WHERE outcome='requires_review' AND state='pending_review') attention_count,(SELECT count(*)::int FROM findings WHERE state='pending_review') pending_count,(SELECT count(*)::int FROM audit_events WHERE event_type='finding.escalated') escalation_count,(SELECT count(*)::int FROM audit_events WHERE event_type='ai.answer_withheld') withheld_count")]);
-      return json(res,200,{user,rules:rules.rows,evidence:evidence.rows,findings:findings.rows,audit:auditLog.rows,telemetry:totals.rows[0]});
+        pool.query("SELECT (SELECT count(*)::int FROM evidence) evidence_count,(SELECT count(*)::int FROM findings WHERE outcome='requires_review' AND state='pending_review') attention_count,(SELECT count(*)::int FROM findings WHERE state='pending_review') pending_count,(SELECT count(*)::int FROM audit_events WHERE event_type='finding.escalated') escalation_count,(SELECT count(*)::int FROM audit_events WHERE event_type='ai.answer_withheld') withheld_count"),
+        pool.query("SELECT id,kind,title,description,priority,status,owner,due_date,created_at FROM capa_actions ORDER BY created_at DESC LIMIT 100")]);
+      return json(res,200,{user,rules:rules.rows,evidence:evidence.rows,findings:findings.rows,audit:auditLog.rows,telemetry:totals.rows[0],actions:actions.rows});
     }
     if (action === 'documents' && req.method === 'GET') {
       const uploaded=await pool.query("SELECT details FROM audit_events WHERE event_type='document.added' ORDER BY occurred_at DESC LIMIT 100");
@@ -177,6 +198,16 @@ export default async function handler(req,res) {
     if (action === 'chat' && req.method === 'POST') {
       const question=String(b.message||'').trim().slice(0,2000); if(!question) throw Object.assign(new Error('Enter a question.'),{status:400});
       const previousAnswer=String(b.previousAnswer||'').trim().slice(0,6000);
+      if (isActionCreation(question)) {
+        permitted(user,['admin','inspector','reviewer']);
+        await ensureActionsTable();
+        const action=parseAction(question), id=randomUUID();
+        let mineId=null;
+        if(action.mine){ const hit=await pool.query('SELECT id FROM mines WHERE lower(name)=lower($1) OR lower(name) LIKE lower($2) LIMIT 1',[action.mine,`%${action.mine}%`]); mineId=hit.rows[0]?.id||null; }
+        await pool.query('INSERT INTO capa_actions(id,mine_id,kind,title,description,priority,status,owner,due_date,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id,mineId,'agent',action.title||'Compliance action',action.description,action.priority,'Open',action.owner||null,action.due,user.id]);
+        await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'capa.created','capa_action',id,JSON.stringify(action)]);
+        return json(res,201,{reply:`Created a ${action.priority.toLowerCase()}-priority action: ${action.title||'Compliance action'}. Status: Open${action.owner?`. Assigned to ${action.owner}`:''}${action.due?`. Due ${action.due}`:''}. It is saved in CAPA actions and the audit history.`,references:[],note:'Agent action completed and recorded.',action:{type:'capa.created',id}});
+      }
       if (isMineCreation(question)) {
         permitted(user,['admin','inspector']);
         const mine=await enrichMineDetails(question,parseMineDetails(question));
@@ -192,6 +223,17 @@ export default async function handler(req,res) {
         const mines=(await pool.query('SELECT id,name,location,mine_type,manager,created_at FROM mines ORDER BY created_at DESC LIMIT 50')).rows;
         const reply=mines.length?mines.map((m,i)=>`${i+1}. ${m.name}${m.location?` — ${m.location}`:''}${m.mine_type?` · ${m.mine_type}`:''}${m.manager?` · manager: ${m.manager}`:''}`).join('\n'):'No mine records have been added yet.';
         return json(res,200,{reply,references:[],note:'Retrieved from stored MineGuard mine records.'});
+      }
+      if (isMineUpdate(question)) {
+        permitted(user,['admin','inspector']);
+        await ensureMinesTable();
+        const parsed=parseMineDetails(question), target=(question.match(/\bmine\s+(?:called|named)?\s*([^,;.]+?)(?=\s+(?:location|site|type|manager|owner|contact)\b|[,;.\n]|$)/i)||[])[1]?.trim() || parsed.name;
+        const hit=await pool.query('SELECT * FROM mines WHERE lower(name)=lower($1) OR lower(name) LIKE lower($2) LIMIT 1',[target,`%${target}%`]);
+        if(!hit.rows[0]) return json(res,200,{reply:`I could not find a stored mine named “${target||'that mine'}”. Ask me to list mines first, then say what to change.`,references:[],note:'No record was changed.'});
+        const current=hit.rows[0], next={location:parsed.location||current.location,mine_type:parsed.mine_type||current.mine_type,manager:parsed.manager||current.manager};
+        await pool.query('UPDATE mines SET location=$1,mine_type=$2,manager=$3 WHERE id=$4',[next.location||null,next.mine_type||null,next.manager||null,current.id]);
+        await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'mine.updated','mine',current.id,JSON.stringify(next)]);
+        return json(res,200,{reply:`Updated ${current.name}. Location: ${next.location||'not set'} · Type: ${next.mine_type||'not set'} · Manager: ${next.manager||'not set'}.`,references:[],note:'Agent action completed and recorded in the activity history.',action:{type:'mine.updated',id:current.id}});
       }
       const manualReview=/\b(manual\s+(?:assistance|review|attention)|human\s+(?:assistance|review)|needs?\s+(?:review|attention)|which.*(?:review|attention))\b/i.test(question);
       if (manualReview) {
