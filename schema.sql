@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS mines (
   created_by uuid,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS capa_actions (
+  id uuid PRIMARY KEY, mine_id uuid, kind text NOT NULL, title text NOT NULL,
+  description text NOT NULL, priority text NOT NULL DEFAULT 'Medium',
+  status text NOT NULL DEFAULT 'Open', owner text, due_date date,
+  created_by uuid, created_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS rules (
   id text PRIMARY KEY, title text NOT NULL, reference text NOT NULL, source_url text NOT NULL,
   metric text NOT NULL, scope text NOT NULL, operator text NOT NULL CHECK (operator IN ('>=','<=')),
