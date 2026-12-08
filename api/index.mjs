@@ -299,25 +299,34 @@ export default async function handler(req,res) {
         await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'mine.updated','mine',current.id,JSON.stringify(next)]);
         return json(res,200,{reply:`Updated ${current.name}. Location: ${next.location||'not set'} · Type: ${next.mine_type||'not set'} · Manager: ${next.manager||'not set'}.`,references:[],note:'Agent action completed and recorded in the activity history.',action:{type:'mine.updated',id:current.id}});
       }
-      const manualReview=/\b(manual\s+(?:assistance|review|attention)|human\s+(?:assistance|review)|needs?\s+(?:review|attention)|which.*(?:review|attention))\b/i.test(question);
-      if (manualReview) {
-        const pending=(await assistantFindings()).filter(f=>f.outcome==='requires_review' && f.state==='pending_review');
-        const reply=pending.length?`These findings need human review:\n\n${plainFindingReply(pending)}`:'There are no findings currently waiting for human review.';
-        return json(res,200,{reply,references:pending.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})),note:'Retrieved from the current pending-review queue.'});
-      }
-      if (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY) return json(res,503,{error:'AI provider is not configured. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables.'});
       const simplify=/\b(simplify|simpler|simple|plain|layman|easy)\b/i.test(question) && Boolean(previousAnswer);
-      if (simplify) {
-        const system='You are MineGuard, a helpful assistant. Rewrite and explain the following fetched details in very simple, clear, everyday language that anyone can understand. Keep all factual numbers and IDs accurate and do not invent new facts. Previous details to explain:\n'+previousAnswer;
-        let reply; try { reply=await generateAI(system,question); } catch(e) { return json(res,e.status||502,{error:e.status?e.message:'The AI provider could not answer.'}); }
-        return json(res,200,{reply,references:[],note:'Simplified explanation of the previously fetched details.'});
-      }
       const uuidMatch=(question.match(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i)||[])[0] || null;
       const mineCodeMatch=(question.match(/\bMINE-\d+\b/i)||[])[0] || null;
       const ruleCodeMatch=(question.match(/\bCMR-[A-Z0-9-]+\b/i)||[])[0] || null;
       const lookupId = uuidMatch || mineCodeMatch || ruleCodeMatch;
+      if (simplify && !lookupId) {
+        if (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY) return json(res,503,{error:'AI provider is not configured. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables.'});
+        const system='You are MineGuard, a helpful assistant. Rewrite and explain the following fetched details in very simple, clear, everyday language that anyone can understand. Keep all factual numbers and IDs accurate and do not invent new facts. Previous details to explain:\n'+previousAnswer;
+        let reply; try { reply=await generateAI(system,question); } catch(e) { return json(res,e.status||502,{error:e.status?e.message:'The AI provider could not answer.'}); }
+        return json(res,200,{reply,references:[],note:'Simplified explanation of the previously fetched details.'});
+      }
       if (lookupId) {
         await Promise.all([ensureMinesTable(), ensureActionsTable()]);
+        const wantsExplain = /\b(explain|why|simple|simpler|plain|easy|what\s+does|mean)\b/i.test(question);
+        const respondRecord = async (rawText, references, note) => {
+          if (!wantsExplain || (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY)) {
+            return json(res, 200, { reply: rawText, references, note });
+          }
+          try {
+            const explained = await generateAI(
+              'You are MineGuard, a helpful compliance assistant. Explain the following fetched record clearly in simple, everyday terms, directly answering the user\'s question (such as why it needs manual assistance/review). Keep all numbers, thresholds, and IDs accurate and do not invent facts.\n\nFetched record:\n' + rawText,
+              question
+            );
+            return json(res, 200, { reply: explained, references, note });
+          } catch {
+            return json(res, 200, { reply: rawText, references, note });
+          }
+        };
         if (mineCodeMatch || uuidMatch) {
           const mineHit = await pool.query(
             "SELECT id,name,location,mine_type,manager,details,created_at FROM mines WHERE id::text=$1 OR upper(details->>'code')=upper($1) LIMIT 1",
@@ -325,32 +334,41 @@ export default async function handler(req,res) {
           );
           if (mineHit.rows[0]) {
             const m = mineHit.rows[0], d = m.details || {};
-            const reply = `Mine Record (${d.code || m.id})\nName: ${m.name}\nID: ${m.id}\nSubsidiary: ${d.sub || 'N/A'}\nLocation: ${m.location || 'Not set'}\nType: ${m.mine_type || 'Not set'}\nManager: ${m.manager || 'Not set'}\nCompliance Score: ${d.score ?? 85}%\nRisk Level: ${d.risk || 'Medium'}\nOpen Violations: ${d.v ?? 0}\nWorkers: ${d.w ?? 'N/A'}`;
-            return json(res,200,{reply,references:[],note:`Fetched mine record ${d.code || m.id}.`});
+            const rawText = `Mine Record (${d.code || m.id})\nName: ${m.name}\nID: ${m.id}\nSubsidiary: ${d.sub || 'N/A'}\nLocation: ${m.location || 'Not set'}\nType: ${m.mine_type || 'Not set'}\nManager: ${m.manager || 'Not set'}\nCompliance Score: ${d.score ?? 85}%\nRisk Level: ${d.risk || 'Medium'}\nOpen Violations: ${d.v ?? 0}\nWorkers: ${d.w ?? 'N/A'}`;
+            return await respondRecord(rawText, [], `Fetched mine record ${d.code || m.id}.`);
           }
         }
         if (uuidMatch) {
           const selected = await assistantFindings(uuidMatch);
           if (selected.length) {
-            const reply = plainFindingReply(selected);
+            const rawText = plainFindingReply(selected);
             await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'assistant.finding_opened','assistant',user.id,JSON.stringify({findingId:uuidMatch,found:true})]);
-            return json(res,200,{reply,references:selected.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})),note:'Opened the requested finding from the stored record.'});
+            return await respondRecord(rawText, selected.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})), 'Opened the requested finding from the stored record.');
           }
           const actionHit = await pool.query('SELECT id,kind,title,description,priority,status,owner,due_date FROM capa_actions WHERE id::text=$1 LIMIT 1',[uuidMatch]);
           if (actionHit.rows[0]) {
             const a = actionHit.rows[0];
-            return json(res,200,{reply:`CAPA Action (${a.id})\nTitle: ${a.title}\nPriority: ${a.priority}\nStatus: ${a.status}\nOwner: ${a.owner || 'Unassigned'}\nDue Date: ${a.due_date || 'Not set'}\nDescription: ${a.description}`,references:[],note:'Fetched CAPA action record.'});
+            const rawText = `CAPA Action (${a.id})\nTitle: ${a.title}\nPriority: ${a.priority}\nStatus: ${a.status}\nOwner: ${a.owner || 'Unassigned'}\nDue Date: ${a.due_date || 'Not set'}\nDescription: ${a.description}`;
+            return await respondRecord(rawText, [], 'Fetched CAPA action record.');
           }
         }
         if (ruleCodeMatch) {
           const ruleHit = await pool.query('SELECT * FROM rules WHERE upper(id)=upper($1) LIMIT 1',[ruleCodeMatch]);
           if (ruleHit.rows[0]) {
             const r = ruleHit.rows[0];
-            return json(res,200,{reply:`Rule (${r.id})\nTitle: ${r.title}\nCondition: ${r.metric.replaceAll('_',' ')} ${r.operator} ${r.threshold} ${r.unit}\nScope: ${r.scope}\nReference: ${r.reference}`,references:[{id:r.id,reference:r.reference,url:r.source_url}],note:'Fetched compliance rule record.'});
+            const rawText = `Rule (${r.id})\nTitle: ${r.title}\nCondition: ${r.metric.replaceAll('_',' ')} ${r.operator} ${r.threshold} ${r.unit}\nScope: ${r.scope}\nReference: ${r.reference}`;
+            return await respondRecord(rawText, [{id:r.id,reference:r.reference,url:r.source_url}], 'Fetched compliance rule record.');
           }
         }
         return json(res,200,{reply:`No stored record was found with ID "${lookupId}". Try a valid mine code (e.g. MINE-01 to MINE-25), rule ID (e.g. CMR-153-O2), or record UUID.`,references:[],note:'ID lookup returned no match.'});
       }
+      const manualReview=/\b(manual\s+(?:assistance|review|attention)|human\s+(?:assistance|review)|needs?\s+(?:review|attention)|which.*(?:review|attention))\b/i.test(question);
+      if (manualReview) {
+        const pending=(await assistantFindings()).filter(f=>f.outcome==='requires_review' && f.state==='pending_review');
+        const reply=pending.length?`These findings need human review:\n\n${plainFindingReply(pending)}`:'There are no findings currently waiting for human review.';
+        return json(res,200,{reply,references:pending.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})),note:'Retrieved from the current pending-review queue.'});
+      }
+      if (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY) return json(res,503,{error:'AI provider is not configured. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables.'});
       const findingId=null;
       const findingRequest=/\b(open|show|display|details?|explain|tell me about)\b/i.test(question) && /\b(finding|latest|last|first|second|third|number|\d+)\b/i.test(question);
       if(findingRequest) {
