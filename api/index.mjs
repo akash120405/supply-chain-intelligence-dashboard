@@ -2,8 +2,9 @@ import pg from 'pg';
 import { createHmac, randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { evaluateEvidence } from '../lib/evaluator.mjs';
 import { ruleDocuments, retrieveDocuments, checkCitations } from '../lib/rag.mjs';
+import { defaultMines } from '../lib/mines.mjs';
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2, ssl: { rejectUnauthorized: true } });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2, ssl: process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: true } });
 const roles = ['admin', 'inspector', 'reviewer', 'viewer'];
 const json = (res, code, value) => res.status(code).json(value);
 const hash = (password, salt = randomBytes(16).toString('hex')) => `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
@@ -49,6 +50,16 @@ async function ensureMinesTable() {
     manager text, details jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_by uuid, created_at timestamptz NOT NULL DEFAULT now()
   )`);
+  const count = (await pool.query('SELECT count(*)::int AS n FROM mines')).rows[0].n;
+  if (count === 0) {
+    for (let i = 0; i < defaultMines.length; i++) {
+      const m = defaultMines[i];
+      await pool.query(
+        'INSERT INTO mines(id,name,location,mine_type,manager,details,created_at) VALUES($1,$2,$3,$4,$5,$6,now() + $7 * interval \'1 millisecond\')',
+        [randomUUID(), m.name, m.location, m.mine_type, m.manager, JSON.stringify({ code: m.code, sub: m.sub, score: m.score, risk: m.risk, v: m.v, w: m.w }), i]
+      );
+    }
+  }
 }
 
 async function ensureActionsTable() {
@@ -66,15 +77,24 @@ function mineField(question, label) {
 }
 
 function parseMineDetails(question) {
+  const cleaned = question.replace(/\b(?:mine\s+details(?:\s+(?:for|of|as))?|new\s+mine|mine\s+(?:called|named))\b\s*[:=-]?\s*/gi, '');
   const name = mineField(question, 'mine\\s*name|name') ||
-    (question.match(/(?:add|create|register)\s+(?:a\s+)?(?:new\s+)?(?:mine\s+(?:called|named)\s+|)([a-z0-9][a-z0-9 &()'\-]{2,80}?)(?=\s+(?:in|at|location|type|manager)\b|[,.]|$)/i)||[])[1]?.trim() || '';
-  const location = mineField(question, 'location|site') || (question.match(/\b(?:in|at)\s+([^,;.]+?)(?=\s+(?:type|manager|with|,|;|$))/i)||[])[1]?.trim() || '';
-  const mine_type = mineField(question, 'mine\\s*type|type') || (question.match(/\b(underground|opencast|open[- ]?cast|surface)\b/i)||[])[1] || '';
+    (cleaned.match(/(?:add|create|register|save|onboard|insert)\s+(?:a\s+)?(?:mine\s+)?([a-z0-9][a-z0-9 &()'\-]{2,80}?)(?=\s+(?:in|at|location|state|type|manager|score|risk|violations?|workers?|sub|subsidiary)\b|[,;.]|$)/i)||[])[1]?.trim() || '';
+  const location = mineField(question, 'location|site|state') || (question.match(/\b(?:in|at)\s+([^,;.]+?)(?=\s+(?:type|manager|score|risk|violations?|workers?|sub|subsidiary|with|,|;|$))/i)||[])[1]?.trim() || '';
+  const mine_type = mineField(question, 'mine\\s*type|type') || (question.match(/\b(underground|opencast|open[- ]?cast|surface)\b/i)||[])[1] || 'Opencast';
   const manager = mineField(question, 'manager|mine\\s*manager|owner|contact') || '';
-  return {name:name.slice(0,150),location:location.slice(0,200),mine_type:mine_type.slice(0,80),manager:manager.slice(0,150)};
+  const sub = mineField(question, 'sub|subsidiary|company') || 'CIL';
+  const rawScore = Number(mineField(question, 'score|compliance(?:\\s*score)?'));
+  const score = Number.isFinite(rawScore) && rawScore >= 0 && rawScore <= 100 ? Math.round(rawScore) : 85;
+  const risk = mineField(question, 'risk(?:\\s*level)?') || (score >= 90 ? 'Low' : score >= 80 ? 'Medium' : 'High');
+  const rawV = Number(mineField(question, 'violations?|v'));
+  const v = Number.isFinite(rawV) && rawV >= 0 ? Math.round(rawV) : (risk === 'High' ? 6 : risk === 'Medium' ? 3 : 1);
+  const rawW = Number(mineField(question, 'workers?|w|headcount'));
+  const w = Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : 520;
+  return {name:name.slice(0,150),location:location.slice(0,200),mine_type:mine_type.slice(0,80),manager:manager.slice(0,150),sub:sub.slice(0,40),score,risk:risk.slice(0,20),v,w};
 }
 
-function isMineCreation(question) { return /\b(?:add|create|register|save|onboard)\b[\s\S]{0,90}\bmine\b/i.test(question); }
+function isMineCreation(question) { return /\b(?:add|create|register|save|onboard|insert)\b[\s\S]{0,90}\bmine\b/i.test(question); }
 function isMineLookup(question) { return /\b(?:list|show|what|which|my|all)\b[\s\S]{0,70}\bmines?\b/i.test(question); }
 function isMineUpdate(question) { return /\b(?:update|edit|change|set)\b[\s\S]{0,90}\bmine\b/i.test(question); }
 function isActionCreation(question) { return /\b(?:log|create|add|open|assign|schedule|record)\b[\s\S]{0,120}\b(?:violation|hazard|capa|corrective action|action|incident)\b/i.test(question); }
@@ -100,14 +120,42 @@ async function enrichMineDetails(question, fallback) {
 
 async function generateAI(system, question) {
   if (process.env.GROQ_API_KEY) {
-    const response=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.GROQ_API_KEY}`},body:JSON.stringify({model:'openai/gpt-oss-20b',reasoning_effort:'low',messages:[{role:'system',content:system},{role:'user',content:question}],temperature:0.2,max_completion_tokens:1200}),signal:AbortSignal.timeout(25000)});
-    if(response.ok){const body=await response.json();return String(body.choices?.[0]?.message?.content||'').replace(/\*{1,3}/g,'').trim();}
+    for (const model of ['openai/gpt-oss-20b', 'llama-3.3-70b-versatile']) {
+      try {
+        const body = { model, messages: [{ role: 'system', content: system }, { role: 'user', content: question }], temperature: 0.2, max_completion_tokens: 1200 };
+        if (model === 'openai/gpt-oss-20b') body.reasoning_effort = 'low';
+        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(25000)
+        });
+        if (response.ok) {
+          const data = await response.json();
+          const text = String(data.choices?.[0]?.message?.content || '').replace(/\*{1,3}/g, '').trim();
+          if (text) return text;
+        }
+      } catch {}
+    }
   }
   if (process.env.GEMINI_API_KEY) {
-    const response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[{text:system+'\n\nUser question: '+question}]}],generationConfig:{temperature:0.2,maxOutputTokens:1200}}),signal:AbortSignal.timeout(25000)});
-    if(response.ok){const body=await response.json();return String(body.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'').trim();}
+    for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+      try {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: system + '\n\nUser question: ' + question }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 1200 } }),
+          signal: AbortSignal.timeout(25000)
+        });
+        if (response.ok) {
+          const data = await response.json();
+          const text = String(data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '').trim();
+          if (text) return text;
+        }
+      } catch {}
+    }
   }
-  throw Object.assign(new Error('AI provider is not configured. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables.'),{status:503});
+  throw Object.assign(new Error('AI provider is not configured or could not answer.'), { status: 503 });
 }
 
 async function recordBatch(user, observations, sourceSystem = 'manual') {
@@ -157,9 +205,9 @@ export default async function handler(req,res) {
       if (attempts.rows[0].n >= 10) return json(res,429,{error:'Too many sign-in attempts. Try again in 15 minutes.'});
       const r=await pool.query('SELECT id,email,role,password_hash FROM users WHERE lower(email)=lower($1)',[String(b.email||'').trim()]);
       if (!r.rows[0] || !verify(String(b.password||''),r.rows[0].password_hash)) { await pool.query("INSERT INTO audit_events(id,event_type,entity_type,entity_id) VALUES($1,'login.failed','session',$2)",[randomUUID(),fingerprint]); return json(res,401,{error:'Invalid email or password.'}); }
-      const u=r.rows[0]; res.setHeader('Set-Cookie',`mine_session=${token(u)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=28800`); return json(res,200,{user:{id:u.id,email:u.email,role:u.role}});
+      const u=r.rows[0]; const isHttps=req.headers['x-forwarded-proto']==='https'||Boolean(req.socket?.encrypted); res.setHeader('Set-Cookie',`mine_session=${token(u)}; HttpOnly;${isHttps?' Secure;':''} SameSite=Strict; Path=/; Max-Age=28800`); return json(res,200,{user:{id:u.id,email:u.email,role:u.role}});
     }
-    if (action === 'logout' && req.method === 'POST') { res.setHeader('Set-Cookie','mine_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'); return json(res,200,{ok:true}); }
+    if (action === 'logout' && req.method === 'POST') { const isHttps=req.headers['x-forwarded-proto']==='https'||Boolean(req.socket?.encrypted); res.setHeader('Set-Cookie',`mine_session=; HttpOnly;${isHttps?' Secure;':''} SameSite=Strict; Path=/; Max-Age=0`); return json(res,200,{ok:true}); }
     const user=await authenticate(req) || (action==='ingest' && isIngestToken(req) ? {id:null,email:'inspection-api',role:'inspector'} : null);
     if (!user) return json(res,401,{error:'Please sign in.'});
     if (action === 'me' && req.method === 'GET') return json(res,200,{user});
@@ -168,15 +216,16 @@ export default async function handler(req,res) {
       const client=await pool.connect(); try { await client.query('BEGIN'); const r=await client.query('SELECT password_hash FROM users WHERE id=$1 FOR UPDATE',[user.id]); if(!r.rows[0] || !verify(old,r.rows[0].password_hash)) throw Object.assign(new Error('Current password is incorrect.'),{status:400}); await client.query('UPDATE users SET password_hash=$1 WHERE id=$2',[hash(next),user.id]); await audit(client,user,'password.changed','user',user.id); await client.query('COMMIT'); } catch(e){await client.query('ROLLBACK');throw e;} finally{client.release();} return json(res,200,{ok:true});
     }
     if (action === 'dashboard' && req.method === 'GET') {
-      await ensureActionsTable();
-      const [rules,evidence,findings,auditLog,totals,actions]=await Promise.all([
+      await Promise.all([ensureActionsTable(), ensureMinesTable()]);
+      const [rules,evidence,findings,auditLog,totals,actions,mines]=await Promise.all([
         pool.query('SELECT * FROM rules WHERE active=true ORDER BY id'),
         pool.query('SELECT * FROM evidence ORDER BY created_at DESC LIMIT 100'),
         pool.query('SELECT f.*,e.metric,e.value,e.unit,e.scope,e.source,r.title,r.reference,r.source_url FROM findings f JOIN evidence e ON e.id=f.evidence_id JOIN rules r ON r.id=f.rule_id ORDER BY f.created_at DESC LIMIT 100'),
         pool.query('SELECT event_type,entity_type,entity_id,details,occurred_at FROM audit_events ORDER BY occurred_at DESC LIMIT 100'),
         pool.query("SELECT (SELECT count(*)::int FROM evidence) evidence_count,(SELECT count(*)::int FROM findings WHERE outcome='requires_review' AND state='pending_review') attention_count,(SELECT count(*)::int FROM findings WHERE state='pending_review') pending_count,(SELECT count(*)::int FROM audit_events WHERE event_type='finding.escalated') escalation_count,(SELECT count(*)::int FROM audit_events WHERE event_type='ai.answer_withheld') withheld_count"),
-        pool.query("SELECT id,kind,title,description,priority,status,owner,due_date,created_at FROM capa_actions ORDER BY created_at DESC LIMIT 100")]);
-      return json(res,200,{user,rules:rules.rows,evidence:evidence.rows,findings:findings.rows,audit:auditLog.rows,telemetry:totals.rows[0],actions:actions.rows});
+        pool.query("SELECT id,kind,title,description,priority,status,owner,due_date,created_at FROM capa_actions ORDER BY created_at DESC LIMIT 100"),
+        pool.query("SELECT id,name,location,mine_type,manager,details,created_at FROM mines ORDER BY created_at ASC, name ASC LIMIT 200")]);
+      return json(res,200,{user,rules:rules.rows,evidence:evidence.rows,findings:findings.rows,audit:auditLog.rows,telemetry:totals.rows[0],actions:actions.rows,mines:mines.rows});
     }
     if (action === 'documents' && req.method === 'GET') {
       const uploaded=await pool.query("SELECT details FROM audit_events WHERE event_type='document.added' ORDER BY occurred_at DESC LIMIT 100");
@@ -225,15 +274,18 @@ export default async function handler(req,res) {
         const mine=await enrichMineDetails(question,parseMineDetails(question));
         if (!mine.name) return json(res,200,{reply:'I can add the mine, but I need its name. For example: “Add a mine named Sunrise Mine in Dhanbad, underground, manager Ravi.”',references:[],note:'No record was saved because the mine name was missing.'});
         await ensureMinesTable();
+        const count=(await pool.query('SELECT count(*)::int AS n FROM mines')).rows[0].n;
+        const code=`MINE-${String(count+1).padStart(2,'0')}`;
         const id=randomUUID();
-        await pool.query('INSERT INTO mines(id,name,location,mine_type,manager,details,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,mine.name,mine.location||null,mine.mine_type||null,mine.manager||null,JSON.stringify({submitted_text:question}),user.id]);
-        await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'mine.created','mine',id,JSON.stringify(mine)]);
-        return json(res,201,{reply:`Added mine record: ${mine.name}${mine.location?` in ${mine.location}`:''}${mine.mine_type?` (${mine.mine_type})`:''}${mine.manager?`. Manager: ${mine.manager}.`:'.'} I saved it to MineGuard.`,references:[],note:'Agent action completed and recorded in the activity history.',action:{type:'mine.created',id}});
+        const details={code,sub:mine.sub||'CIL',score:mine.score??85,risk:mine.risk||'Medium',v:mine.v??2,w:mine.w??520,submitted_text:question};
+        await pool.query('INSERT INTO mines(id,name,location,mine_type,manager,details,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,mine.name,mine.location||null,mine.mine_type||null,mine.manager||null,JSON.stringify(details),user.id]);
+        await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'mine.created','mine',id,JSON.stringify({...mine,code})]);
+        return json(res,201,{reply:`Added mine record ${code}: ${mine.name}${mine.location?` in ${mine.location}`:''}${mine.mine_type?` (${mine.mine_type})`:''}${mine.manager?`. Manager: ${mine.manager}`:''}. Compliance score: ${details.score}% (${details.risk} risk). ID: ${id}.`,references:[],note:'Agent action completed and recorded in the activity history.',action:{type:'mine.created',id,code}});
       }
       if (isMineLookup(question)) {
         await ensureMinesTable();
-        const mines=(await pool.query('SELECT id,name,location,mine_type,manager,created_at FROM mines ORDER BY created_at DESC LIMIT 50')).rows;
-        const reply=mines.length?mines.map((m,i)=>`${i+1}. ${m.name}${m.location?` — ${m.location}`:''}${m.mine_type?` · ${m.mine_type}`:''}${m.manager?` · manager: ${m.manager}`:''}`).join('\n'):'No mine records have been added yet.';
+        const mines=(await pool.query('SELECT id,name,location,mine_type,manager,details,created_at FROM mines ORDER BY created_at ASC, name ASC LIMIT 100')).rows;
+        const reply=mines.length?mines.map((m,i)=>`${i+1}. [${m.details?.code||m.id}] ${m.name}${m.location?` — ${m.location}`:''}${m.mine_type?` · ${m.mine_type}`:''}${m.manager?` · manager: ${m.manager}`:''} · score: ${m.details?.score??85}%`).join('\n'):'No mine records have been added yet.';
         return json(res,200,{reply,references:[],note:'Retrieved from stored MineGuard mine records.'});
       }
       if (isMineUpdate(question)) {
@@ -254,9 +306,54 @@ export default async function handler(req,res) {
         return json(res,200,{reply,references:pending.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})),note:'Retrieved from the current pending-review queue.'});
       }
       if (!process.env.GROQ_API_KEY && !process.env.GEMINI_API_KEY) return json(res,503,{error:'AI provider is not configured. Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables.'});
-      const findingId=(question.match(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i)||[])[0] || null;
+      const simplify=/\b(simplify|simpler|simple|plain|layman|easy)\b/i.test(question) && Boolean(previousAnswer);
+      if (simplify) {
+        const system='You are MineGuard, a helpful assistant. Rewrite and explain the following fetched details in very simple, clear, everyday language that anyone can understand. Keep all factual numbers and IDs accurate and do not invent new facts. Previous details to explain:\n'+previousAnswer;
+        let reply; try { reply=await generateAI(system,question); } catch(e) { return json(res,e.status||502,{error:e.status?e.message:'The AI provider could not answer.'}); }
+        return json(res,200,{reply,references:[],note:'Simplified explanation of the previously fetched details.'});
+      }
+      const uuidMatch=(question.match(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i)||[])[0] || null;
+      const mineCodeMatch=(question.match(/\bMINE-\d+\b/i)||[])[0] || null;
+      const ruleCodeMatch=(question.match(/\bCMR-[A-Z0-9-]+\b/i)||[])[0] || null;
+      const lookupId = uuidMatch || mineCodeMatch || ruleCodeMatch;
+      if (lookupId) {
+        await Promise.all([ensureMinesTable(), ensureActionsTable()]);
+        if (mineCodeMatch || uuidMatch) {
+          const mineHit = await pool.query(
+            "SELECT id,name,location,mine_type,manager,details,created_at FROM mines WHERE id::text=$1 OR upper(details->>'code')=upper($1) LIMIT 1",
+            [lookupId]
+          );
+          if (mineHit.rows[0]) {
+            const m = mineHit.rows[0], d = m.details || {};
+            const reply = `Mine Record (${d.code || m.id})\nName: ${m.name}\nID: ${m.id}\nSubsidiary: ${d.sub || 'N/A'}\nLocation: ${m.location || 'Not set'}\nType: ${m.mine_type || 'Not set'}\nManager: ${m.manager || 'Not set'}\nCompliance Score: ${d.score ?? 85}%\nRisk Level: ${d.risk || 'Medium'}\nOpen Violations: ${d.v ?? 0}\nWorkers: ${d.w ?? 'N/A'}`;
+            return json(res,200,{reply,references:[],note:`Fetched mine record ${d.code || m.id}.`});
+          }
+        }
+        if (uuidMatch) {
+          const selected = await assistantFindings(uuidMatch);
+          if (selected.length) {
+            const reply = plainFindingReply(selected);
+            await pool.query('INSERT INTO audit_events(id,actor_id,event_type,entity_type,entity_id,details) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.id,'assistant.finding_opened','assistant',user.id,JSON.stringify({findingId:uuidMatch,found:true})]);
+            return json(res,200,{reply,references:selected.map(f=>({id:`F-${f.id}`,reference:f.reference,url:f.source_url})),note:'Opened the requested finding from the stored record.'});
+          }
+          const actionHit = await pool.query('SELECT id,kind,title,description,priority,status,owner,due_date FROM capa_actions WHERE id::text=$1 LIMIT 1',[uuidMatch]);
+          if (actionHit.rows[0]) {
+            const a = actionHit.rows[0];
+            return json(res,200,{reply:`CAPA Action (${a.id})\nTitle: ${a.title}\nPriority: ${a.priority}\nStatus: ${a.status}\nOwner: ${a.owner || 'Unassigned'}\nDue Date: ${a.due_date || 'Not set'}\nDescription: ${a.description}`,references:[],note:'Fetched CAPA action record.'});
+          }
+        }
+        if (ruleCodeMatch) {
+          const ruleHit = await pool.query('SELECT * FROM rules WHERE upper(id)=upper($1) LIMIT 1',[ruleCodeMatch]);
+          if (ruleHit.rows[0]) {
+            const r = ruleHit.rows[0];
+            return json(res,200,{reply:`Rule (${r.id})\nTitle: ${r.title}\nCondition: ${r.metric.replaceAll('_',' ')} ${r.operator} ${r.threshold} ${r.unit}\nScope: ${r.scope}\nReference: ${r.reference}`,references:[{id:r.id,reference:r.reference,url:r.source_url}],note:'Fetched compliance rule record.'});
+          }
+        }
+        return json(res,200,{reply:`No stored record was found with ID "${lookupId}". Try a valid mine code (e.g. MINE-01 to MINE-25), rule ID (e.g. CMR-153-O2), or record UUID.`,references:[],note:'ID lookup returned no match.'});
+      }
+      const findingId=null;
       const findingRequest=/\b(open|show|display|details?|explain|tell me about)\b/i.test(question) && /\b(finding|latest|last|first|second|third|number|\d+)\b/i.test(question);
-      if(findingId || findingRequest) {
+      if(findingRequest) {
         let selected=await assistantFindings(findingId);
         if(!findingId) {
           const ordinal=question.match(/\bfinding\s*(?:number\s*)?(\d+)\b/i);
@@ -269,11 +366,8 @@ export default async function handler(req,res) {
       }
       const uploaded=await pool.query("SELECT details FROM audit_events WHERE event_type='document.added' ORDER BY occurred_at DESC LIMIT 100");
       const documents=retrieveDocuments(question,[...ruleDocuments,...uploaded.rows.map(row=>row.details)]);
-      const simplify=/\b(simplify|simpler|simple|explain that|more detail|more details)\b/i.test(question) && previousAnswer;
-      const priorRecordAnswer=/\[\[(?:DOC-[^\]]+|F-[0-9a-f-]{36})\]\]/i.test(previousAnswer);
-      const priorFindingId=(previousAnswer.match(/\[\[F-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\]\]/i)||[])[1] || null;
-      const wantsFindings=(simplify&&priorRecordAnswer)||/\b(finding|findings|reading|readings|review|alert|alerts|pending|approved|rejected|evidence|exception|exceptions|escalation|escalations)\b/i.test(question);
-      const findings=wantsFindings ? await assistantFindings(findingId || (simplify ? priorFindingId : null)) : [];
+      const wantsFindings=/\b(finding|findings|reading|readings|review|alert|alerts|pending|approved|rejected|evidence|exception|exceptions|escalation|escalations)\b/i.test(question);
+      const findings=wantsFindings ? await assistantFindings(findingId) : [];
       const grounded=documents.length>0||findings.length>0;
       const context=JSON.stringify({documents:documents.map(({id,ruleId,title,reference,text})=>({id,ruleId,title,reference,text})),findings:findings.map(f=>({...f,citation:`F-${f.id}`}))});
       const system=grounded
