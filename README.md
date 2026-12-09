@@ -45,6 +45,64 @@ Set `INGEST_TOKEN` as a server-side secret. A source system can send an authenti
 }
 ```
 
+1. Compliance Monitor Agent
+Monitoring and evaluation
+Its job is to check inspection readings against predefined compliance rules.
+Tool / Function
+Purpose
+evaluateEvidence()
+Checks inspection readings against rule thresholds
+recordBatch()
+Processes one or multiple inspection readings
+PostgreSQL (pg)
+Retrieves rules and stores inspection data
+Node.js crypto
+Generates unique IDs for records
+CSV / API intake
+Receives inspection data
+Example: An inspector submits an oxygen reading. The evaluator compares it with the matching rule and creates a finding.
+Main file: lib/evaluator.mjs
+
+2. Evidence Analyst Agent
+Research and analysis
+Its job is to retrieve relevant regulatory information and provide evidence-based explanations.
+Tool / Function
+Purpose
+retrieveDocuments()
+Searches relevant regulatory documents
+checkCitations()
+Checks whether cited document and finding IDs are valid
+Groq API
+Generates AI-based explanations
+Gemini API
+Alternative AI provider
+PostgreSQL (pg)
+Retrieves findings and compliance records
+JavaScript fetch()
+Connects to AI APIs
+
+Example: When a violation is identified, the analyst retrieves relevant Coal Mines Regulations information and uses an LLM to explain the finding.
+
+Main file: lib/rag.mjs
+
+Note: The RAG implementation uses keyword-based document retrieval, not a vector database or embedding model.
+
+3. Escalation Agent
+Action management
+Its job is to help users manage violations, corrective actions and review workflows.
+Tool / Function
+Purpose
+isActionCreation()
+Detects requests to create compliance actions
+parseAction()
+Extracts action details from user messages
+PostgreSQL (pg)
+Stores CAPA actions and findings
+Audit logging
+Records action creation and review events
+Human review workflow
+Supports approval or rejection of findings
+
 The response contains accepted evidence and finding IDs. The batch is validated and saved in one transaction; an invalid reading rejects the whole batch. `externalId` is recorded for traceability but does not currently prevent duplicate submissions. Never put the token in browser code or GitHub.
 
 ## Scope and limitations
