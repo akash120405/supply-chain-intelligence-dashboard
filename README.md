@@ -3,6 +3,10 @@
 An early demonstration of coal-mine evidence monitoring with four example ventilation checks. Rules reference the Indian Coal Mines Regulations, 2017, regulation 153. The application is a decision-support prototype: rules are incomplete, site-specific exceptions are not represented, and results require a qualified human reviewer.
 
 The current interface now brings the richer MineGuard workflow into the deployable app: a command centre, mine portfolio, compliance analytics, inspection intake, violations, CAPA actions, live telemetry, AI risk studio, OCR digitizer, source-linked rules, audit history, team access, and the MineGuard agent. These modules are adapted from the public MineGuard reference architecture while keeping this deployment's existing server-side session, Postgres, evaluator, retrieval, and citation-checking services.
+## AI agents used 
+Compliance Monitor Agent: ontinuously monitors operational evidence against coal-mine governance requirements
+Evidence Analyst Agent: Retrieves source-linked regulatory rules and persistent compliance history, evaluates evidence, and grounds responses while guarding against hallucinations.
+Escalation Agent :Routes out-of-range observations and uncertain or high-risk cases into human-approval queues, CAPA/violation workflows, and audit trails.
 
 ## What works
 
