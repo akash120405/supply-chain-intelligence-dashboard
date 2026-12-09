@@ -57,3 +57,64 @@ Vercel needs `DATABASE_URL`, `SESSION_SECRET`, `GROQ_API_KEY`, and `INGEST_TOKEN
 
 The example source is [DGMS Coal Mines Regulations, 2017](https://www.dgms.gov.in/writereaddata/UploadFile/CoalMinesRegulation2017.pdf). The rule set does not cover all provisions or approved variations and must not be treated as a certification.
 
+                  MineGuard
+                      │
+                      ▼
+              Mine Inspection Data
+           (Inspector / CSV / API)
+                      │
+                      ▼
+               Data Validation
+          (recordBatch + PostgreSQL)
+                      │
+                      ▼
+             Compliance Evaluator
+             (evaluateEvidence)
+                      │
+                      ▼
+               Finding Generated
+                      │
+                      ▼
+             Compliance Monitor
+                      │
+                      ▼
+              Violation Detected?
+                      │
+                ┌─────┴─────┐
+                ▼           ▼
+              YES           NO
+                │           │
+                ▼           ▼
+         Evidence Analyst  Store Finding
+                │           │
+                ▼           ▼
+          RAG Retrieval   Compliance
+       (retrieveDocuments) Recorded
+                │
+                ▼
+           LLM Analysis
+        (Groq / Gemini API)
+                │
+                ▼
+         Citation Validation
+         (checkCitations)
+                │
+                ▼
+         Escalation Handling
+                │
+          ┌─────┴──────┐
+          ▼            ▼
+      Create CAPA   Human Review
+          │            │
+          ▼            ▼
+      Audit Log    Approve / Reject
+          │            │
+          └─────┬──────┘
+                ▼
+          PostgreSQL
+                │
+                ▼
+          Final Response
+                │
+                ▼
+         MineGuard Dashboard
