@@ -1,4 +1,4 @@
-# MineGuard compliance monitor
+# COAL-MINE GOVERNANCE AND COMPLIANCE MONITORING AGENT
 
 An early demonstration of coal-mine evidence monitoring with four example ventilation checks. Rules reference the Indian Coal Mines Regulations, 2017, regulation 153. The application is a decision-support prototype: rules are incomplete, site-specific exceptions are not represented, and results require a qualified human reviewer.
 
